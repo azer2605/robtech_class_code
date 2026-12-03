@@ -12,6 +12,7 @@ body{font-family:Arial;padding:30px;background:#f2f7f5}h1{color:#159568}button{p
 
 let editor, currentStudent=null, currentTask=null, saveTimer=null, presenceTimer=null;
 let channel=null, isTeacher=false, lastLoadedCode="", loadingCode=false;
+let presenceVisibilityHandler=null;
 
 function show(view){["loginView","teacherView","studentView"].forEach(id=>$(id).classList.add("hidden"));$(view).classList.remove("hidden");}
 function msg(id,text){$(id).textContent=text||"";}
@@ -61,10 +62,36 @@ async function loadStudents(){
  await updatePresenceLabels();
 }
 async function updatePresenceLabels(){
- const {data}=await supabase.from("live_presence").select("student_id,last_seen");
- const cutoff=Date.now()-45000;let online=0;
- for(const p of data||[]){const on=new Date(p.last_seen).getTime()>cutoff;if(on)online++;const el=$(`presence-${p.student_id}`);if(el)el.innerHTML=`<span class="${on?"online":"offline"}">● ${on?"Onlayn":"Oflayn"}</span>`;}
- $("onlineStudents").textContent=String(online);
+ // Avval barcha o'quvchilarni oflayn deb belgilang.
+ document.querySelectorAll('[id^="presence-"]').forEach(el => {
+  el.innerHTML = '<span class="offline">● Oflayn</span>';
+ });
+
+ const { data, error } = await supabase
+  .from("live_presence")
+  .select("student_id,last_seen");
+
+ if (error) {
+  $("onlineStudents").textContent = "—";
+  document.querySelectorAll('[id^="presence-"]').forEach(el => {
+   el.innerHTML = '<span class="offline">● Holatni olishda xato</span>';
+  });
+  console.error("Presence o'qishda xato:", error.message);
+  return;
+ }
+
+ const cutoff = Date.now() - 45000;
+ let online = 0;
+
+ for (const p of data || []) {
+  const on = new Date(p.last_seen).getTime() > cutoff;
+  if (on) online++;
+  const el = $(`presence-${p.student_id}`);
+  if (el) {
+   el.innerHTML = `<span class="${on ? "online" : "offline"}">● ${on ? "Onlayn" : "Oflayn"}</span>`;
+  }
+ }
+ $("onlineStudents").textContent = String(online);
 }
 async function loadTasks(){
  const {data,error}=await supabase.from("classroom_tasks").select("*").order("created_at",{ascending:false});
@@ -142,8 +169,33 @@ function subscribeStudent(){
  .on("postgres_changes",{event:"UPDATE",schema:"public",table:"student_submissions",filter:`student_id=eq.${currentStudent.id}`},loadTeacherFeedback).subscribe();
 }
 function startPresence(){
- const ping=async()=>{await supabase.from("live_presence").upsert({student_id:currentStudent.id,last_seen:new Date().toISOString()},{onConflict:"student_id"});};
- ping();presenceTimer=setInterval(ping,15000);
+ if (!currentStudent) return;
+ clearInterval(presenceTimer);
+
+ const ping = async () => {
+  if (!currentStudent) return;
+  const { error } = await supabase
+   .from("live_presence")
+   .upsert(
+    { student_id: currentStudent.id, last_seen: new Date().toISOString() },
+    { onConflict: "student_id" }
+   );
+
+  if (error) {
+   $("saveStatus").textContent = "Onlayn holat yuborilmadi";
+   console.error("Presence yozishda xato:", error.message);
+  } else {
+   $("saveStatus").textContent = "Tizimga ulangan";
+  }
+ };
+
+ ping();
+ presenceTimer = setInterval(ping, 15000);
+ if (presenceVisibilityHandler) {
+  document.removeEventListener("visibilitychange", presenceVisibilityHandler);
+ }
+ presenceVisibilityHandler = ping;
+ document.addEventListener("visibilitychange", presenceVisibilityHandler);
 }
 $("runCode").onclick=()=>{if(editor)$("preview").srcdoc=editor.getValue();};
 $("resetCode").onclick=()=>{if(editor){editor.setValue(starter);$("preview").srcdoc="";}};
